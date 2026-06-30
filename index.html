@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Penalty Academy</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#06080a;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;color:#fff;overflow:hidden;user-select:none}
+#wrap{position:relative;width:760px;max-width:100vw}
+#hud{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;background:#06080a;min-height:46px}
+#hud-left{min-width:150px}
+#hud-lvl{color:#ffab00;font-weight:700;font-size:13px;letter-spacing:1px}
+#hud-name{font-size:10px;color:#555;letter-spacing:1px;text-transform:uppercase;margin-top:2px}
+#hud-mid{flex:1;display:flex;justify-content:center;align-items:center}
+#timer-wrap{width:160px;height:4px;background:#1a1a1a;border-radius:2px;overflow:hidden;display:none}
+#timer-fill{height:100%;width:100%;background:#ffab00;transition:background .3s}
+#hud-right{text-align:right;min-width:100px}
+#hud-dots{font-size:16px;letter-spacing:4px;color:#ffab00}
+#hud-att{font-size:9px;color:#444;letter-spacing:2px;text-transform:uppercase;margin-top:2px}
+#cw{position:relative;border-radius:3px;overflow:hidden;box-shadow:0 0 0 1px rgba(0,200,80,.15),0 16px 56px rgba(0,0,0,.95)}
+canvas{display:block;width:100%;height:auto;cursor:crosshair}
+#ov{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;visibility:hidden;overflow:hidden}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}
+.ov-inner{animation:slidein .45s ease both;text-align:center;padding:20px}
+.eyebrow{color:#ffab00;font-weight:700;letter-spacing:2px;font-size:12px;text-transform:uppercase;margin-bottom:8px}
+.muted{color:#888;font-size:13px;margin-bottom:10px}
+.title-main{font-weight:900;font-size:52px;letter-spacing:1px;line-height:1.05}
+.btn{display:inline-block;margin-top:18px;background:#ffab00;color:#1a1200;font-weight:700;padding:12px 28px;border-radius:4px;cursor:pointer;letter-spacing:1px;font-size:13px;text-transform:uppercase;animation:punch .3s ease both}
+.btn:hover{background:#ffc133}
+.blinker{margin-top:18px;font-size:12px;color:#999;letter-spacing:1px;text-transform:uppercase;animation:blink 1.4s infinite}
+.lvl-name{font-size:38px;font-weight:800;color:#fff;margin:10px 0 8px}
+.obj{font-size:13px;color:#999;max-width:480px;margin:0 auto 4px;line-height:1.5}
+.retry-title{color:#ff1744;font-weight:800;font-size:32px;letter-spacing:1px;margin-bottom:10px}
+.champ-title{color:#ffab00;font-weight:900;font-size:62px;letter-spacing:1px}
+.confetti{position:absolute;top:-30px;width:8px;height:14px;animation:cffall linear forwards}
+.result-word{font-weight:900;font-size:76px;letter-spacing:-2px;line-height:1;animation:punch .18s ease both}
+.result-sub{font-size:13px;letter-spacing:2px;text-transform:uppercase;margin-top:10px;opacity:.75}
+@keyframes punch{from{transform:scale(1.22);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes flashout{from{opacity:.65}to{opacity:0}}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+@keyframes cffall{from{transform:translateY(-30px) rotate(0)}to{transform:translateY(640px) rotate(720deg)}}
+@keyframes slidein{from{transform:translateY(18px);opacity:0}to{transform:translateY(0);opacity:1}}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div id="hud-left"><div id="hud-lvl">PENALTY ACADEMY</div><div id="hud-name">&nbsp;</div></div>
+    <div id="hud-mid"><div id="timer-wrap"><div id="timer-fill"></div></div></div>
+    <div id="hud-right"><div id="hud-dots">● ● ●</div><div id="hud-att">ATTEMPTS</div></div>
+  </div>
+  <div id="cw">
+    <canvas id="c"></canvas>
+    <div id="ov"></div>
+    <div id="flash"></div>
+  </div>
+</div>
+<script>
+// ── CANVAS SETUP ──────────────────────────────────────────────────────────────
+const W=760, H=520, horizonY=170;
+const canvas=document.getElementById('c');
+const ctx=canvas.getContext('2d');
+const ov=document.getElementById('ov');
+const flash=document.getElementById('flash');
+const timerWrap=document.getElementById('timer-wrap');
+const timerFill=document.getElementById('timer-fill');
+const hudLvl=document.getElementById('hud-lvl');
+const hudName=document.getElementById('hud-name');
+const hudDots=document.getElementById('hud-dots');
+
+const dpr=window.devicePixelRatio||1;
+canvas.width=W*dpr; canvas.height=H*dpr;
+ctx.scale(dpr,dpr);
+
+// ── PERSPECTIVE ENGINE ────────────────────────────────────────────────────────
+const lerp=(a,b,t)=>a+(b-a)*t;
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const ez=z=>Math.pow(z,0.82);
+const groundY=z=>H*0.99-(H*0.99-horizonY)*ez(z);
+const halfW=z=>W*0.62-(W*0.62-W*0.072)*ez(z);
+const hScale=z=>(H*0.46)-(H*0.46-H*0.13)*ez(z);
+const sx=(wx,z)=>W/2+wx*halfW(z);
+const sy=(z,h)=>groundY(z)-h*hScale(z);
+
+// ── GOAL VARS ─────────────────────────────────────────────────────────────────
+const GWB=0.66, GHB=0.46;
+let GW=GWB, GH=GHB, GOALZ=0.82;
+let baseGW=GWB, baseGH=GHB;
+const zAt=t=>lerp(0.06,GOALZ,t);
+const defZ=()=>GOALZ-0.05;
+
+// ── STAGES ────────────────────────────────────────────────────────────────────
+const STAGES=[
+  {name:'Training Camp',  from:0,to:1},
+  {name:'Group Stage',    from:2,to:4},
+  {name:'Knockout Stage', from:5,to:6},
+  {name:'Semi-Final',     from:7,to:8},
+  {name:'THE FINAL',      from:9,to:9},
+];
+function stageFor(i){return STAGES.find(s=>i>=s.from&&i<=s.to)||STAGES[0];}
+
+// ── DEFENDER SKINS ────────────────────────────────────────────────────────────
+const DEF_SKINS=[
+  [],[],[],
+  ['#8D5524'],
+  [],
+  ['#D4956A','#F1C27D'],
+  [],
+  ['#C68642'],
+  ['#FDBCB4','#8D5524'],
+  ['#D4956A','#C68642'],
+];
+
+// ── LEVELS ────────────────────────────────────────────────────────────────────
+const LEVELS=[
+  {name:'First Touch',
+   stage:'Training Camp',
+   obj:'Aim for the highlighted zone — get used to the controls',
+   gz:.82, target:'side'},
+  {name:'The Keeper',
+   stage:'Training Camp',
+   obj:'Watch where the keeper stands — find the space before you shoot',
+   gz:.84, keeper:1.0},
+  {name:'Speed & Distance',
+   stage:'Group Stage',
+   obj:'The goal is farther away — pace your aim and pick your spot',
+   gz:.90, keeper:1.3},
+  {name:'The Wall',
+   stage:'Group Stage',
+   obj:'A defender blocks the centre — go wide or lift it over him',
+   gz:.86, keeper:1.1, def:1, defMove:1.9},
+  {name:'Time Pressure',
+   stage:'Group Stage',
+   obj:'Five seconds on the clock — pick your spot and commit',
+   gz:.86, keeper:1.3, time:5},
+  {name:'Double Trouble',
+   stage:'Knockout Stage',
+   obj:'Two defenders narrow the angle — find the gap between them',
+   gz:.88, keeper:1.2, def:2, defMove:2.0},
+  {name:'Moving Target',
+   stage:'Knockout Stage',
+   obj:'The target keeps shifting — time your moment and pull the trigger',
+   gz:.88, keeper:1.3, target:'small', targetMove:1},
+  {name:'Far Corner',
+   stage:'Semi-Final',
+   obj:'Long range, closing goal, one defender — pick your corner before it shuts',
+   gz:.91, keeper:1.4, def:1, defMove:2.0,
+   goalPulse:{ampW:.38,ampH:.42,speed:1.8,phaseW:0,phaseH:0}},
+  {name:'Under the Clock',
+   stage:'Semi-Final',
+   obj:'Two defenders, a closing goal, six seconds — find the window before it shuts',
+   gz:.89, keeper:1.45, def:2, defMove:2.1, time:6,
+   goalPulse:{ampW:.40,ampH:.44,speed:2.0,phaseW:0,phaseH:Math.PI*.5}},
+  {name:'The Gauntlet',
+   stage:'THE FINAL',
+   obj:'Far goal. Closing net. Fast keeper. Two defenders. Moving target. Eight seconds. One shot at glory.',
+   gz:.93, keeper:1.55, def:2, defMove:2.2, target:'small', targetMove:1, time:8,
+   goalPulse:{ampW:.30,ampH:.32,speed:1.9,phaseW:0,phaseH:Math.PI*.5}},
+];
+
+// ── GAME STATE ────────────────────────────────────────────────────────────────
+let state='start';
+let lvlIdx=0;
+let attempts=3;
+let now=0, lastTs=0;
+let mouse={x:W/2,y:H/2};
+let aimX=0, aimH=GHB*.5;
+let level=LEVELS[0], defs=[], target={};
+let kX=0, kLift=0, kDiving=false, kCatch=false;
+let kShotX=0, kEndX=0, kEndLift=0;
+let shot=null;
+let resultTime=0, armTime=0;
+let netRipple=null;
+let confettiParticles=[];
+
+// ── UI HELPERS ────────────────────────────────────────────────────────────────
+function showOv(html,bg){
+  ov.innerHTML=html;
+  ov.style.background=bg||'';
+  ov.style.visibility='visible';
+}
+function hideOv(){
+  ov.onclick=null;
+  ov.style.visibility='hidden';
+  ov.style.background='';
+  ov.innerHTML='';
+}
+function updateDots(){
+  let s='';
+  for(let i=0;i<3;i++) s+=(i<attempts?'●':'○')+(i<2?' ':'');
+  hudDots.textContent=s;
+}
+
+// ── GAME FLOW ─────────────────────────────────────────────────────────────────
+function showStart(){
+  state='start';
+  hudLvl.textContent='PENALTY ACADEMY';
+  hudName.innerHTML='&nbsp;';
+  showOv(`<div class="ov-inner">
+    <div class="eyebrow">First-Person Penalty Kicks</div>
+    <div class="title-main">PENALTY<br>ACADEMY</div>
+    <div class="muted" style="margin-top:12px">10 Levels &middot; 5 Stages &middot; World Cup Edition</div>
+    <div class="btn" id="kickoff-btn">&#9917; Kick Off</div>
+  </div>`,'rgba(0,0,0,.88)');
+  document.getElementById('kickoff-btn').onclick=e=>{
+    e.stopPropagation();
+    lvlIdx=0; attempts=3; updateDots();
+    hideOv(); setupLevel();
+  };
+}
+
+function setupLevel(){
+  if(lvlIdx>=LEVELS.length){showChampion();return;}
+  level=LEVELS[lvlIdx];
+  GOALZ=level.gz||0.82;
+  baseGW=GWB*((level.goalShrink&&level.goalShrink.w)||1);
+  baseGH=GHB*((level.goalShrink&&level.goalShrink.h)||1);
+  GW=baseGW; GH=baseGH;
+
+  // Target setup
+  if(level.target==='side'){
+    target={w:GW*.52,hgt:GH*.48,x:GW*.52,h:GH*.42};
+  } else if(level.target==='small'){
+    target={w:GW*.30,hgt:GH*.26,x:0,h:GH*.30};
+  } else {
+    target={};
+  }
+
+  // Defender setup
+  defs=[];
+  if(level.def===1){
+    defs=[{baseX:0,x:0,fx:0,w:GW*.22,h:GH*.62,skin:DEF_SKINS[lvlIdx][0]||'#C68642'}];
+  } else if(level.def===2){
+    defs=[
+      {baseX:-0.34*GW,x:-0.34*GW,fx:-0.34*GW,w:GW*.22,h:GH*.62,skin:DEF_SKINS[lvlIdx][0]||'#C68642'},
+      {baseX:0.34*GW, x:0.34*GW, fx:0.34*GW, w:GW*.22,h:GH*.62,skin:DEF_SKINS[lvlIdx][1]||'#8D5524'},
+    ];
+  }
+
+  kX=0; kLift=0; kDiving=false; kCatch=false; kShotX=0; kEndX=0; kEndLift=0;
+  shot=null; netRipple=null; confettiParticles=[];
+
+  // HUD
+  const stage=stageFor(lvlIdx);
+  const lvlInStage=LEVELS.slice(0,lvlIdx+1).filter((_,i)=>stageFor(i)===stage).length;
+  const lvlsInStage=LEVELS.filter((_,i)=>stageFor(i)===stage).length;
+  hudLvl.textContent=stage.name.toUpperCase();
+  hudName.textContent='Level '+(lvlIdx+1)+' / '+LEVELS.length+' · '+lvlInStage+' of '+lvlsInStage;
+
+  // Timer bar
+  timerWrap.style.display=level.time?'block':'none';
+  timerFill.style.width='100%';
+  timerFill.style.background='#ffab00';
+
+  showIntro();
+}
+
+function showIntro(){
+  state='intro';
+  const stage=stageFor(lvlIdx);
+  const lvlInStage=LEVELS.slice(0,lvlIdx+1).filter((_,i)=>stageFor(i)===stage).length;
+  const lvlsInStage=LEVELS.filter((_,i)=>stageFor(i)===stage).length;
+
+  let hints='';
+  if(level.keeper)    hints+='👤 Keeper &nbsp;';
+  if(level.def===1)   hints+='🧱 Defender &nbsp;';
+  if(level.def===2)   hints+='🧱 Defenders &nbsp;';
+  if(level.time)      hints+='⏱ Clock &nbsp;';
+  if(level.target)    hints+='🎯 Target Zone &nbsp;';
+  if(level.goalPulse) hints+='⚡ Closing Goal &nbsp;';
+
+  showOv(`<div class="ov-inner">
+    <div class="eyebrow">${stage.name}</div>
+    <div class="muted">Level ${lvlIdx+1} / ${LEVELS.length} &middot; ${lvlInStage} of ${lvlsInStage}</div>
+    <div class="lvl-name">${level.name}</div>
+    <div class="obj">${level.obj}</div>
+    ${hints?'<div style="margin-top:10px;font-size:14px;color:#555">'+hints+'</div>':''}
+    <div class="blinker">Click anywhere to begin</div>
+  </div>`,'rgba(0,0,0,.82)');
+
+  ov.onclick=()=>{ov.onclick=null; armLevel();};
+}
+
+function armLevel(){
+  hideOv();
+  state='armed';
+  GW=baseGW; GH=baseGH;
+  kX=0; kLift=0; kDiving=false; kCatch=false;
+  armTime=now;
+}
+
+function resetAttempt(){
+  GW=baseGW; GH=baseGH;
+  kX=0; kLift=0; kDiving=false; kCatch=false;
+  shot=null; netRipple=null;
+  if(level.target==='side')  target={w:GW*.52,hgt:GH*.48,x:GW*.52,h:GH*.42};
+  if(level.target==='small') target={w:GW*.30,hgt:GH*.26,x:0,h:GH*.30};
+  armLevel();
+}
+
+function showRetry(){
+  state='retry';
+  timerWrap.style.display='none';
+  showOv(`<div class="ov-inner">
+    <div class="retry-title">Out of Attempts</div>
+    <div class="muted">${level.name}</div>
+    <div class="blinker">Click anywhere to try again</div>
+  </div>`,'rgba(0,0,0,.88)');
+  ov.onclick=()=>{ov.onclick=null; attempts=3; updateDots(); hideOv(); resetAttempt();};
+}
+
+function showResultOverlay(outcome){
+  let word,sub,bg;
+  switch(outcome){
+    case 'goal':    word='GOAL!';         sub='Back of the net!';      bg='radial-gradient(ellipse at center,#003320 0%,#001a10 100%)'; break;
+    case 'saved':   word='SAVED';         sub='The keeper got there';  bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    case 'wide':    word='WIDE';          sub='Off target';            bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    case 'over':    word='OVER THE BAR'; sub='Hit the sky';           bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    case 'blocked': word='BLOCKED';       sub='The wall held firm';    bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    case 'missed':  word='MISSED TARGET'; sub='Aim for the zone';     bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    case 'timeout': word='TOO SLOW';      sub='Time ran out';          bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)'; break;
+    default:        word='MISSED';        sub='Try again';             bg='radial-gradient(ellipse at center,#2a0010 0%,#150008 100%)';
+  }
+  const col=outcome==='goal'?'#00e676':'#ff3355';
+  showOv(`<div class="ov-inner">
+    <div class="result-word" style="color:${col}">${word}</div>
+    <div class="result-sub">${sub}</div>
+  </div>`,bg);
+}
+
+function showChampion(){
+  state='champion';
+  timerWrap.style.display='none';
+  const colors=['#ffab00','#ff4444','#4caf50','#2196f3','#fff'];
+  let cf='';
+  for(let i=0;i<180;i++){
+    const l=(i*37)%100;
+    const d=((i*53)%180)/100;
+    const dr=2.2+((i*29)%140)/100;
+    cf+=`<div class="confetti" style="left:${l}%;background:${colors[i%5]};animation-delay:${d}s;animation-duration:${dr}s"></div>`;
+  }
+  showOv(cf+`<div class="ov-inner" style="position:relative;z-index:1">
+    <div style="font-size:64px">&#127942;</div>
+    <div class="champ-title">CHAMPION</div>
+    <div class="muted" style="margin-top:12px">All 10 levels cleared!</div>
+    <div class="btn" id="again-btn">Play Again</div>
+  </div>`,'radial-gradient(ellipse at center,#1a1200 0%,#06080a 100%)');
+  document.getElementById('again-btn').onclick=e=>{
+    e.stopPropagation();
+    lvlIdx=0; attempts=3; updateDots(); confettiParticles=[]; hideOv(); setupLevel();
+  };
+}
+
+// ── EFFECTS ───────────────────────────────────────────────────────────────────
+function triggerFlash(){
+  flash.style.animation='none';
+  void flash.offsetWidth;
+  flash.style.animation='flashout .5s ease forwards';
+}
+
+function spawnConfetti(){
+  const cols=['#ffab00','#ff4444','#4caf50','#2196f3','#fff'];
+  confettiParticles=[];
+  for(let i=0;i<24;i++){
+    confettiParticles.push({
+      x:W/2+((i*73+17)%200-100),
+      y:H*0.35,
+      vx:((i*37)%40-20)*1.5,
+      vy:-((i*53+11)%12+4)*3,
+      color:cols[i%5],
+      life:1, rot:0,
+      rotV:((i*19)%20-10)*0.04,
+    });
+  }
+}
+
+function updateConfetti(dt){
+  for(const p of confettiParticles){
+    p.x+=p.vx*dt; p.y+=p.vy*dt;
+    p.vy+=420*dt; p.rot+=p.rotV;
+    p.life-=dt*0.38;
+  }
+  confettiParticles=confettiParticles.filter(p=>p.life>0);
+}
+
+function drawConfetti(){
+  for(const p of confettiParticles){
+    ctx.save();
+    ctx.translate(p.x,p.y); ctx.rotate(p.rot);
+    ctx.globalAlpha=p.life;
+    ctx.fillStyle=p.color;
+    ctx.fillRect(-4,-7,8,14);
+    ctx.restore();
+  }
+}
+
+// ── DRAW PITCH ────────────────────────────────────────────────────────────────
+function drawPitch(){
+  ctx.save();
+
+  // Night sky
+  const skyG=ctx.createLinearGradient(0,0,0,horizonY);
+  skyG.addColorStop(0,'#020509');
+  skyG.addColorStop(0.6,'#071428');
+  skyG.addColorStop(1,'#0c2240');
+  ctx.fillStyle=skyG;
+  ctx.fillRect(0,0,W,horizonY);
+
+  // Stars (deterministic)
+  for(let i=0;i<52;i++){
+    const px=(i*173+23)%W;
+    const py=(i*97+11)%(horizonY*.78);
+    const alpha=0.12+0.28*(i%3)/3;
+    const r=i%5===0?.8:.38;
+    ctx.beginPath();
+    ctx.arc(px,py,r,0,Math.PI*2);
+    ctx.fillStyle='rgba(255,255,255,'+alpha+')';
+    ctx.fill();
+  }
+
+  // Floodlight halos
+  const halos=[[W*.1,horizonY*.14],[W*.9,horizonY*.14],[W*.04,horizonY*.68],[W*.96,horizonY*.68]];
+  for(const [hx,hy] of halos){
+    const hg=ctx.createRadialGradient(hx,hy,0,hx,hy,W*.3);
+    hg.addColorStop(0,'rgba(255,248,200,.20)');
+    hg.addColorStop(1,'rgba(255,248,200,0)');
+    ctx.fillStyle=hg;
+    ctx.fillRect(0,0,W,horizonY+20);
+    ctx.beginPath(); ctx.arc(hx,hy,2.8,0,Math.PI*2);
+    ctx.fillStyle='#fffde0'; ctx.fill();
+  }
+
+  // Crowd silhouette — Math.max(0.5,h) MANDATORY to prevent negative radiusY
+  ctx.fillStyle='#050e1d';
+  ctx.beginPath();
+  for(let x=-2;x<=W+4;x+=4){
+    const h=4.5+Math.sin(x*.29)*2.2+Math.cos(x*.12)*1.8+Math.sin(x*.07)*1.1;
+    ctx.ellipse(x,horizonY,2.2,Math.max(0.5,h)*.65,0,Math.PI,0,true);
+  }
+  ctx.fill();
+
+  // Pitch
+  const pitchG=ctx.createLinearGradient(0,horizonY,0,H);
+  pitchG.addColorStop(0,'#1d6b2e');
+  pitchG.addColorStop(0.5,'#226832');
+  pitchG.addColorStop(1,'#1a5a28');
+  ctx.fillStyle=pitchG;
+  ctx.fillRect(0,horizonY,W,H-horizonY);
+
+  // Mow stripes
+  for(let panel=0;panel<10;panel++){
+    if(panel%2===1){
+      const z0=panel/10, z1=(panel+1)/10;
+      ctx.fillStyle='rgba(255,255,255,.028)';
+      ctx.fillRect(0,groundY(z1),W,groundY(z0)-groundY(z1));
+    }
+  }
+
+  // Penalty box
+  ctx.strokeStyle='rgba(255,255,255,.18)'; ctx.lineWidth=1;
+  const bw=GW*1.55, bz1=GOALZ, bz2=GOALZ-.25;
+  ctx.beginPath(); ctx.moveTo(sx(-bw,bz1),groundY(bz1)); ctx.lineTo(sx(-bw,bz2),groundY(bz2)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx(bw,bz1), groundY(bz1)); ctx.lineTo(sx(bw,bz2), groundY(bz2)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx(-bw,bz2),groundY(bz2)); ctx.lineTo(sx(bw,bz2), groundY(bz2)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(sx(-bw,bz1),groundY(bz1)); ctx.lineTo(sx(bw,bz1), groundY(bz1)); ctx.stroke();
+
+  // Penalty spot
+  ctx.beginPath(); ctx.arc(W/2,groundY(0.06),4,0,Math.PI*2);
+  ctx.fillStyle='rgba(255,255,255,.5)'; ctx.fill();
+
+  ctx.restore();
+}
+
+// ── DRAW GOAL ─────────────────────────────────────────────────────────────────
+function drawGoal(){
+  const lx=sx(-GW,GOALZ), rx=sx(GW,GOALZ);
+  const by=groundY(GOALZ), ty=sy(GOALZ,GH);
+
+  ctx.save();
+
+  // Net shadow
+  ctx.fillStyle='rgba(0,0,0,.18)';
+  ctx.fillRect(lx+3,ty+3,rx-lx-3,by-ty-3);
+
+  // Net grid
+  ctx.strokeStyle='rgba(255,255,255,.11)'; ctx.lineWidth=.5;
+  for(let i=0;i<=16;i++){
+    const nx=lx+(rx-lx)*i/16;
+    ctx.beginPath(); ctx.moveTo(nx,ty); ctx.lineTo(nx,by); ctx.stroke();
+  }
+  for(let i=0;i<=9;i++){
+    const ny=ty+(by-ty)*i/9;
+    ctx.beginPath(); ctx.moveTo(lx,ny); ctx.lineTo(rx,ny); ctx.stroke();
+  }
+
+  // Back shadow
+  const d=4;
+  ctx.strokeStyle='rgba(80,80,80,.5)'; ctx.lineWidth=3; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(lx+d,by+d); ctx.lineTo(lx+d,ty+d); ctx.lineTo(rx+d,ty+d); ctx.lineTo(rx+d,by+d); ctx.stroke();
+
+  // Front posts ∩
+  ctx.strokeStyle='#f4f6f8'; ctx.lineWidth=5; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(lx,by); ctx.lineTo(lx,ty); ctx.lineTo(rx,ty); ctx.lineTo(rx,by); ctx.stroke();
+
+  // Post highlight
+  ctx.strokeStyle='rgba(255,255,255,.55)'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.moveTo(lx,by); ctx.lineTo(lx,ty); ctx.lineTo(rx,ty); ctx.lineTo(rx,by); ctx.stroke();
+
+  ctx.restore();
+}
+
+// ── DRAW TARGET ───────────────────────────────────────────────────────────────
+function drawTarget(){
+  if(!level.target) return;
+  if(state!=='armed'&&state!=='flying') return;
+
+  const hw=halfW(GOALZ);
+  const lx=W/2+(target.x-target.w)*hw;
+  const rx=W/2+(target.x+target.w)*hw;
+  const topY=sy(GOALZ,Math.min(GH,target.h+target.hgt));
+  const botY=sy(GOALZ,Math.max(0,target.h-target.hgt));
+
+  ctx.save();
+  ctx.globalAlpha=.25; ctx.fillStyle='#00e676';
+  ctx.fillRect(lx,topY,rx-lx,botY-topY);
+  ctx.globalAlpha=1;
+  ctx.strokeStyle='rgba(0,230,118,.75)'; ctx.lineWidth=2;
+  ctx.setLineDash([6,4]); ctx.strokeRect(lx,topY,rx-lx,botY-topY); ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// ── BALL ──────────────────────────────────────────────────────────────────────
+function poly(cx,cy,r,sides,startAng){
+  ctx.beginPath();
+  for(let i=0;i<sides;i++){
+    const a=startAng+i*2*Math.PI/sides;
+    i===0?ctx.moveTo(cx+r*Math.cos(a),cy+r*Math.sin(a)):ctx.lineTo(cx+r*Math.cos(a),cy+r*Math.sin(a));
+  }
+  ctx.closePath();
+}
+
+function drawBall(worldX,z,worldH){
+  const bx=sx(worldX,z);
+  const by=sy(z,worldH);
+  const gy=groundY(z);
+  const r=hScale(z)*.068;
+
+  // Shadow
+  ctx.save();
+  ctx.globalAlpha=.32; ctx.fillStyle='#000';
+  ctx.beginPath(); ctx.ellipse(bx,gy,r*1.5,r*.38,0,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // Clip to ball circle
+  ctx.save();
+  ctx.beginPath(); ctx.arc(bx,by,r,0,Math.PI*2); ctx.clip();
+
+  // White base
+  ctx.fillStyle='#f9f9f9'; ctx.beginPath(); ctx.arc(bx,by,r,0,Math.PI*2); ctx.fill();
+
+  // Black pentagons
+  ctx.fillStyle='#222';
+  poly(bx,by-r*.08,r*.30,5,-Math.PI/2); ctx.fill();
+  for(let i=0;i<5;i++){
+    const ang=-Math.PI/2+i*2*Math.PI/5+Math.PI/5;
+    const ox=bx+Math.cos(ang)*r*.65, oy=(by-r*.08)+Math.sin(ang)*r*.65;
+    poly(ox,oy,r*.27,5,ang+Math.PI/5); ctx.fill();
+  }
+
+  // Seam ring
+  ctx.strokeStyle='rgba(220,220,220,.4)'; ctx.lineWidth=r*.06;
+  ctx.beginPath(); ctx.arc(bx,by,r*.52,0,Math.PI*2); ctx.stroke();
+
+  // Shine
+  const sh=ctx.createRadialGradient(bx-r*.28,by-r*.32,0,bx-r*.28,by-r*.32,r*.7);
+  sh.addColorStop(0,'rgba(255,255,255,.80)'); sh.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle=sh; ctx.beginPath(); ctx.arc(bx,by,r,0,Math.PI*2); ctx.fill();
+
+  ctx.restore();
+}
+
+// ── FIGURE ────────────────────────────────────────────────────────────────────
+function figure(worldX,z,opts){
+  opts=opts||{};
+  const kit   =opts.kit   ||'#1a6b2e';
+  const skin  =opts.skin  ||'#FDBCB4';
+  const keeper=opts.keeper||false;
+  const scale =opts.scale ||1;
+  const dive  =opts.dive  ||false;
+  const lift  =opts.lift  ||0;
+  const isCatch=opts['catch']||false;
+  const diveRight=opts.diveRight||false;
+  const swayY =opts.swayY ||0;
+
+  const bx=sx(worldX,z);
+  const hs=hScale(z)*scale;
+  const legH=hs*.14, bodyH=hs*.22, bodyW=hs*.16;
+  const headR=hs*.085, armLen=hs*.11, lw=hs*.05, rr=bodyW*.28;
+  const pivotY=groundY(z)-lift*hScale(z)+swayY-legH-bodyH*.5;
+
+  // Ground shadow
+  ctx.save();
+  ctx.globalAlpha=.25; ctx.fillStyle='#000';
+  ctx.beginPath(); ctx.ellipse(bx,groundY(z),hs*.17,hs*.042,0,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(bx,pivotY);
+  if(dive||isCatch) ctx.rotate((diveRight?1:-1)*(isCatch?Math.PI*.42:Math.PI*.38));
+
+  const bT=-bodyH*.5, bB=bodyH*.5;
+  const headCY=bT-headR;
+
+  // Legs
+  ctx.strokeStyle=skin; ctx.lineWidth=lw; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(-bodyW*.22,bB); ctx.lineTo(-bodyW*.15,bB+legH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(bodyW*.22,bB);  ctx.lineTo(bodyW*.15,bB+legH);  ctx.stroke();
+
+  // Body rounded rect
+  ctx.fillStyle=kit;
+  const bL=-bodyW*.5, bR=bodyW*.5;
+  ctx.beginPath();
+  ctx.moveTo(bL+rr,bT);
+  ctx.arcTo(bR,bT,bR,bB,rr); ctx.arcTo(bR,bB,bL,bB,rr);
+  ctx.arcTo(bL,bB,bL,bT,rr); ctx.arcTo(bL,bT,bR,bT,rr);
+  ctx.closePath(); ctx.fill();
+
+  // Shorts
+  let sc=keeper?'#0a0c14':(kit==='#D32F2F'?'#4a0808':'#0c0e15');
+  ctx.fillStyle=sc; ctx.fillRect(-bodyW*.46,bB-bodyH*.3,bodyW*.92,bodyH*.3);
+
+  // Arms — always extend outward from shoulder
+  ctx.strokeStyle=skin; ctx.lineWidth=lw*.8; ctx.lineCap='round';
+  if(isCatch){
+    ctx.beginPath(); ctx.moveTo(-bodyW/2,bT+bodyH*.1); ctx.lineTo(-bodyW/2-armLen*.6,bT-bodyH*.3); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bodyW/2, bT+bodyH*.1); ctx.lineTo(bodyW/2+armLen*.6, bT-bodyH*.3); ctx.stroke();
+    if(keeper){
+      ctx.fillStyle='#FFEA00';
+      ctx.beginPath(); ctx.arc(-bodyW/2-armLen*.6,bT-bodyH*.3,lw*.9,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(bodyW/2+armLen*.6, bT-bodyH*.3,lw*.9,0,Math.PI*2); ctx.fill();
+    }
+  } else if(keeper){
+    ctx.beginPath(); ctx.moveTo(-bodyW/2,bT+bodyH*.1); ctx.lineTo(-bodyW/2-armLen*1.6,bT-bodyH*.04); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bodyW/2, bT+bodyH*.1); ctx.lineTo(bodyW/2+armLen*1.6, bT-bodyH*.04); ctx.stroke();
+    ctx.fillStyle='#FFEA00';
+    ctx.beginPath(); ctx.arc(-bodyW/2-armLen*1.6,bT-bodyH*.04,lw*.9,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(bodyW/2+armLen*1.6, bT-bodyH*.04,lw*.9,0,Math.PI*2); ctx.fill();
+  } else {
+    ctx.beginPath(); ctx.moveTo(-bodyW/2,bT+bodyH*.1); ctx.lineTo(-bodyW/2-armLen*.5,bB-bodyH*.05); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(bodyW/2, bT+bodyH*.1); ctx.lineTo(bodyW/2+armLen*.5, bB-bodyH*.05); ctx.stroke();
+  }
+
+  // Jersey "1" for keeper
+  if(keeper){
+    ctx.fillStyle='rgba(0,0,0,.3)';
+    ctx.font='bold '+(bodyH*.44)+'px system-ui';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText('1',0,bT+bodyH*.38);
+  }
+
+  // Head
+  ctx.fillStyle=skin;
+  ctx.beginPath(); ctx.arc(0,headCY,headR,0,Math.PI*2); ctx.fill();
+
+  // Eyes
+  ctx.fillStyle='#1a1a1a';
+  ctx.beginPath(); ctx.arc(-headR*.33,headCY-headR*.08,headR*.14,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(headR*.33, headCY-headR*.08,headR*.14,0,Math.PI*2); ctx.fill();
+
+  // Eye highlights
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.arc(-headR*.33+headR*.04,headCY-headR*.12,headR*.055,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(headR*.33+headR*.04, headCY-headR*.12,headR*.055,0,Math.PI*2); ctx.fill();
+
+  ctx.restore();
+}
+
+// ── AIM LINE ─────────────────────────────────────────────────────────────────
+function drawAimLine(){
+  if(state!=='armed') return;
+  const fromX=W/2, fromY=groundY(0.06);
+  const toX=sx(aimX,GOALZ), toY=sy(GOALZ,aimH);
+  const inside=Math.abs(aimX)<=GW&&aimH<=GH&&aimH>=0;
+  const col=inside?'#ffab00':'#ff4444';
+  const ang=Math.atan2(toY-fromY,toX-fromX);
+
+  ctx.save();
+  ctx.globalAlpha=.75;
+  ctx.strokeStyle=col; ctx.lineWidth=2;
+  ctx.setLineDash([8,6]);
+  ctx.beginPath(); ctx.moveTo(fromX,fromY); ctx.lineTo(toX,toY); ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Arrowhead
+  ctx.fillStyle=col;
+  ctx.beginPath();
+  ctx.moveTo(toX,toY);
+  ctx.lineTo(toX-10*Math.cos(ang-0.4),toY-10*Math.sin(ang-0.4));
+  ctx.lineTo(toX-10*Math.cos(ang+0.4),toY-10*Math.sin(ang+0.4));
+  ctx.closePath(); ctx.fill();
+
+  // Tip dot
+  ctx.beginPath(); ctx.arc(toX,toY,3,0,Math.PI*2); ctx.fill();
+
+  ctx.restore();
+}
+
+// ── NET RIPPLE ────────────────────────────────────────────────────────────────
+function drawNetRipple(){
+  if(!netRipple) return;
+  const t=(now-netRipple.start)/700;
+  if(t>=1){netRipple=null;return;}
+  const bx=sx(netRipple.x,GOALZ), by_=sy(GOALZ,netRipple.h);
+  const r=8+t*34;
+  ctx.save();
+  ctx.globalAlpha=1-t;
+  ctx.strokeStyle='#fff'; ctx.lineWidth=2.5;
+  ctx.beginPath(); ctx.arc(bx,by_,r,0,Math.PI*2); ctx.stroke();
+  ctx.strokeStyle='#00e676'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.arc(bx,by_,r+4,0,Math.PI*2); ctx.stroke();
+  ctx.restore();
+}
+
+// ── UPDATE FUNCTIONS ─────────────────────────────────────────────────────────
+function updateGoalPulse(){
+  const p=level.goalPulse;
+  if(!p){GW=baseGW;GH=baseGH;return;}
+  const t=now/1000;
+  const wT=Math.sin(t*p.speed+p.phaseW)*.5+.5;
+  const hT=Math.sin(t*p.speed+p.phaseH)*.5+.5;
+  GW=baseGW*(1-p.ampW*wT);
+  GH=baseGH*(1-p.ampH*hT);
+}
+
+function updateAimFromMouse(){
+  const ax=((mouse.x-W/2)/(W*.40))*GW;
+  const fy=clamp((H*.86-mouse.y)/(H*.86-H*.16),0,1.12);
+  aimX=clamp(ax,-GW*1.2,GW*1.2);
+  aimH=clamp(fy*GH,-.02,GH*1.12);
+}
+
+function updateKeeper(){
+  if(!level.keeper) return;
+  kX=Math.sin(now/280*level.keeper)*GW*.5;
+}
+
+function updateDefenders(){
+  if(!defs.length) return;
+  for(let i=0;i<defs.length;i++){
+    const d=defs[i];
+    d.x=d.baseX+Math.sin(now/1000*(level.defMove||1)*2.2+i*2.1)*GW*0.34;
+    d.fx=d.x;
+  }
+}
+
+function updateTarget(){
+  if(!level.target||!level.targetMove) return;
+  const positions=[-GW*.52,0,GW*.52];
+  target.x=positions[Math.floor(now/1700)%3];
+}
+
+function updateTimer(){
+  if(!level.time) return;
+  const remain=clamp(1-(now-armTime)/(level.time*1000),0,1);
+  timerFill.style.width=(remain*100)+'%';
+  timerFill.style.background=remain<.3?'#ff1744':'#ffab00';
+  if(remain<=0){
+    timerWrap.style.display='none';
+    defs.forEach(d=>d.fx=d.x); kShotX=kX; kEndX=kShotX; kEndLift=0;
+    shot={aimX,aimH,startTime:now,dur:1,arc:0,outcome:'timeout',timeout:true};
+    state='result'; resultTime=now;
+    showResultOverlay('timeout');
+  }
+}
+
+function updateFlying(){
+  const t=clamp((now-shot.startTime)/shot.dur,0,1);
+  const kt=clamp(t*1.6,0,1);
+  kX=lerp(kShotX,kEndX,kt);
+  kLift=lerp(0,kEndLift,kt);
+  if(t>.25) kDiving=true;
+  if(t>=1) beginResult(shot.outcome);
+}
+
+function updateResult(){
+  const el=now-resultTime;
+  if(el>=350&&!kCatch&&shot&&shot.outcome==='saved'){kCatch=true;kDiving=false;}
+  if(el>=1400){
+    hideOv();
+    if(shot&&shot.outcome==='goal'){
+      lvlIdx++; attempts=3; updateDots(); setupLevel();
+    } else {
+      attempts--; updateDots();
+      if(attempts<=0) showRetry();
+      else resetAttempt();
+    }
+  }
+}
+
+// ── SHOOT & RESOLVE ───────────────────────────────────────────────────────────
+function resolve(ax,ah,arc,reach){
+  if(Math.abs(ax)>GW) return 'wide';
+  if(ah>GH) return 'over';
+  const dFrac=(defZ()-.06)/(GOALZ-.06);
+  for(const d of defs){
+    const bx=ax*dFrac;
+    const bh=ah*dFrac+arc*4*dFrac*(1-dFrac);
+    if(Math.abs(bx-d.fx)<d.w&&bh<d.h) return 'blocked';
+  }
+  if(level.keeper&&Math.abs(ax-kShotX)<=reach) return 'saved';
+  if(level.target&&(Math.abs(ax-target.x)>target.w||Math.abs(ah-target.h)>target.hgt)) return 'missed';
+  return 'goal';
+}
+
+function shoot(){
+  if(state!=='armed') return;
+  const far=GOALZ-.06;
+  const dur=560+far*220;
+  const arc=.16+far*.18;
+  const reach=GW*.42*((level.reachMult)||1);
+
+  defs.forEach(d=>d.fx=d.x);
+  kShotX=kX;
+
+  const outcome=resolve(aimX,aimH,arc,reach);
+
+  if(outcome==='goal'){
+    kEndX=kShotX+clamp(aimX-kShotX,-reach,reach);
+    kEndLift=aimH*.5;
+  } else if(outcome==='saved'){
+    kEndX=aimX; kEndLift=aimH*.92;
+  } else {
+    kEndX=kShotX; kEndLift=0;
+  }
+
+  shot={aimX,aimH,startTime:now,dur,arc,outcome};
+  state='flying';
+  timerWrap.style.display='none';
+}
+
+function beginResult(outcome){
+  state='result'; resultTime=now;
+  if(outcome==='goal'){
+    triggerFlash(); spawnConfetti();
+    netRipple={x:shot.aimX,h:shot.aimH,start:now};
+  }
+  showResultOverlay(outcome);
+}
+
+// ── MAIN LOOP ─────────────────────────────────────────────────────────────────
+function loop(ts){
+  const dt=Math.min((ts-lastTs)/1000,.05);
+  lastTs=ts; now=ts;
+
+  ctx.clearRect(0,0,W,H);
+
+  // Update
+  if(state==='armed'){
+    updateGoalPulse();
+    updateAimFromMouse();
+    updateKeeper();
+    updateDefenders();
+    updateTarget();
+    updateTimer();
+  } else if(state==='flying'){
+    updateFlying();
+  } else if(state==='result'){
+    updateResult();
+  }
+  updateConfetti(dt);
+
+  // Draw order
+  drawPitch();
+  drawGoal();
+  drawTarget();
+
+  // Defenders — frozen x during flying/result
+  for(const d of defs){
+    const dx=(state==='flying'||state==='result')?d.fx:d.x;
+    figure(dx,defZ(),{kit:'#D32F2F',skin:d.skin||'#C68642',scale:1.06});
+  }
+
+  // Keeper
+  if(level&&level.keeper){
+    figure(kX,GOALZ,{
+      kit:'#FFEA00',skin:'#FDBCB4',keeper:true,scale:1.16,
+      dive:kDiving&&!kCatch,lift:kLift,
+      'catch':kCatch,diveRight:kEndX>=kShotX,
+      swayY:state==='armed'?Math.sin(now/1100)*2:0,
+    });
+  }
+
+  // Ball
+  if(state==='flying'&&shot&&!shot.timeout){
+    const t=clamp((now-shot.startTime)/shot.dur,0,1);
+    drawBall(shot.aimX*t,zAt(t),shot.aimH*t+shot.arc*4*t*(1-t));
+  } else if(state==='result'&&shot){
+    if(shot.outcome==='saved') drawBall(kX,GOALZ-.09,kEndLift+.18);
+    else if(shot.outcome==='goal') drawBall(shot.aimX,GOALZ,shot.aimH);
+    // else don't draw
+  } else if(state!=='start'){
+    drawBall(0,0.06,0);
+  }
+
+  drawAimLine();
+  drawNetRipple();
+  drawConfetti();
+
+  requestAnimationFrame(loop);
+}
+
+// ── INPUT ─────────────────────────────────────────────────────────────────────
+const cw=document.getElementById('cw');
+cw.addEventListener('mousemove',e=>{
+  const rect=canvas.getBoundingClientRect();
+  mouse.x=(e.clientX-rect.left)*(W/rect.width);
+  mouse.y=(e.clientY-rect.top)*(H/rect.height);
+});
+canvas.addEventListener('click',()=>{if(state==='armed') shoot();});
+
+// ── BOOT ──────────────────────────────────────────────────────────────────────
+updateDots();
+requestAnimationFrame(ts=>{lastTs=ts;now=ts;showStart();requestAnimationFrame(loop);});
+</script>
+</body>
+</html>
